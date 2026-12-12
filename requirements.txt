@@ -1,0 +1,10 @@
+torch
+opencv-python
+mss>=10.2
+pydirectinput
+pynput
+pygetwindow
+matplotlib
+numpy
+pandas
+gymnasium

@@ -1,0 +1,8 @@
+{
+  "Id": "AdofaiRLObserver",
+  "DisplayName": "ADOFAI RL Observer (read only)",
+  "Author": "AdofaiRL",
+  "Version": "1.3.0",
+  "AssemblyName": "AdofaiRLObserver.dll",
+  "EntryMethod": "AdofaiRL.Observer.Load"
+}
