@@ -1,5 +1,6 @@
 """工坊列表的视觉索引。截图只保留文字、难度标志的二值特征。"""
 import json
+import hashlib
 import re
 from pathlib import Path
 from time import perf_counter
@@ -49,6 +50,12 @@ def catalog():
     return charts
 
 
+def card_key(meta):
+    # NPZ 键是 ZIP 文件名。Windows 会把 Unicode 转义的反斜杠改成路径分隔符。
+    payload = json.dumps(meta, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    return "meta_" + hashlib.sha256(payload).hexdigest()
+
+
 def resolve():
     installed = catalog()
     cards = {}
@@ -57,8 +64,13 @@ def resolve():
             continue
         with np.load(path, allow_pickle=False) as data:
             for key in data.files:
-                meta = json.loads(key)
-                candidates = [i for i,(info,n) in installed.items() if meta == info]
+                if key.startswith("meta_"):
+                    fingerprint = key
+                else:
+                    # 兼容原有截图特征以及旧的非 ASCII 作者名。
+                    restored = re.sub(r"/u(?=[0-9a-f]{4})", lambda m: "\\u", key)
+                    fingerprint = card_key(json.loads(restored))
+                candidates = [i for i,(info,n) in installed.items() if card_key(info) == fingerprint]
                 if len(candidates) == 1:
                     item = candidates[0]
                     cards[item] = (data[key],installed[item][1])
@@ -106,9 +118,7 @@ def register_card(env, masks, cards, limit):
             if EXTRA.exists():
                 with np.load(EXTRA, allow_pickle=False) as data:
                     saved.update(data)
-            # 元数据可能含斜杠，序列化后避免成为 ZIP 内的目录名。
-            key = json.dumps(meta, ensure_ascii=True).replace("/", r"\u002f")
-            saved[key] = masks
+            saved[card_key(meta)] = masks
             temp = EXTRA.with_suffix(".tmp.npz")
             np.savez_compressed(temp, **saved)
             temp.replace(EXTRA)

@@ -4,7 +4,7 @@
 
 ### 快速开始
 
-先按第 1 节安装 Python 环境。仓库提供四份仿真权重与相应训练日志，可以直接复核延迟实验。实机需要自行安装游戏、Unity Mod Manager 和本项目的只读观测模组，或使用第 2 节的纯视觉路径。个人截图、视频、工坊文件、校准信息和游戏程序集均保留在本机。
+先按第 1 节安装 Python 环境。仓库提供六份仿真权重与相应训练日志，可以直接复核延迟实验。实机需要自行安装游戏、Unity Mod Manager 和本项目的只读观测模组，或使用第 2 节的纯视觉路径。个人截图、视频、工坊文件、校准信息和游戏程序集均保留在本机。
 
 ```powershell
 python pretrain_timing.py --compare
@@ -24,6 +24,15 @@ python workshop_queue.py --discover 2 --max_difficulty 5 --attempts 2 --rounds 1
 # 仅当对应 ID 已在本机建立卡片索引时使用
 python workshop_queue.py --items 2423177134 2930124230 2696299287 --window Normal --adaptive --rounds 1 --start_delay 8
 python workshop_report.py
+```
+
+训练台有三种运行方式。固定策略只使用网络和实时观测，分谱练习增加时机记忆与谱面辅助，实机微调在单张已索引谱上逐局更新网络。后者生成新权重和 `logs/` 下的独立 CSV，不计入工坊练习柱状图。选「高速」加载混合速度课程的仿真权重。训练台默认的 DDQN 使用交替转角课程，默认的 PPO 使用基础课程。
+
+```powershell
+python workshop_queue.py --items 2423177134 --fixed --dense --algo ppo --attempts 1 --rounds 1 --start_delay 8
+python train.py --algo ddqn --item 2423177134 --window Normal --episodes 20 --stage_tag live_tiara --resume checkpoints/ddqn_sim_timing_best.pt --device cuda
+python train.py --algo ppo --item 2423177134 --window Normal --episodes 20 --stage_tag live_tiara --resume checkpoints/ppo_sim_timing_best.pt --device cuda
+python evaluate_and_record.py --mode compare --ddqn_csv logs/ddqn_live_tiara.csv --ppo_csv logs/ppo_live_tiara.csv --smooth 5 --tag live_tiara
 ```
 
 不用自动选关时，可以先手动进入指定谱面的「按任意键开始」页，再运行下列命令。在同一谱面做零样本评估时，省略 `--practice`。单关模式由使用者核对谱面身份。
@@ -81,8 +90,24 @@ python pretrain_timing.py --algo ddqn --stage_tag run1
 python pretrain_timing.py --algo ppo --stage_tag run1
 python pretrain_timing.py --algo ddqn --resume checkpoints/ddqn_run1_best.pt --episodes 3000 --stage_tag run1_angles
 python pretrain_timing.py --algo ddqn --resume checkpoints/ddqn_run1_angles_best.pt --zigzag --episodes 3000 --stage_tag run1_zigzag
+python pretrain_timing.py --algo ddqn --resume checkpoints/ddqn_run1_best.pt --dense --stage_tag run1_dense
+python pretrain_timing.py --algo ppo --resume checkpoints/ppo_run1_best.pt --dense --stage_tag run1_dense
+python pretrain_timing.py --compare --dense --stage_tag run1_dense
 python -m unittest discover -s tests -v
 ```
+
+### 高速微调与迁移测试
+
+运行 `python pretrain_timing.py --compare --dense` 可复核随附高速模型的延迟实验。运行 `python pretrain_timing.py --transfer` 会把两个算法的基础模型和高速模型分别放到两类测试分布中，输出 `results/sim_transfer.csv`。默认测试种子为 2126 至 2130，每个种子包含 200 次独立单拍，固定一帧输入延迟。混合分布有 70% 的概率使用 180 至 540 BPM，叠加观测速度和采样间隔扰动，其余保留交替转弯课程。
+
+| 策略 | 基础题命中 | 混合高速题命中 |
+| --- | ---: | ---: |
+| DDQN 基础 | 1000/1000 | 511/1000 |
+| DDQN 高速 | 1000/1000 | 960/1000 |
+| PPO 基础 | 1000/1000 | 576/1000 |
+| PPO 高速 | 994/1000 | 958/1000 |
+
+这些是固定训练种子 2026 的单拍仿真结果。不同种子用于生成测试题，不能代替多次重新训练的统计。工坊整关需要单独评估。
 
 ## 1. 安装
 
@@ -225,3 +250,6 @@ python evaluate_and_record.py --mode eval --algo ddqn --checkpoint checkpoints/d
 | `vision_perception.py` 的 `OrbitTracker.update` 与 `VisionPerception.read` | 跨帧双球和轨道观测、状态向量 |
 | `adofai_env.py` 的 `step` 与 `_reward` | 前台安全保护、进度与踩点奖励、终止和截断 |
 | `train.py` 与 `evaluate_and_record.py` | 课程学习、训练过程、横向对比、评估与录制 |
+| `workshop_practice.py` 与 `chart_hints.py` | 按格反馈、双押判定归因、短弧和定速图案 |
+| `workshop_select.py` 与 `workshop_queue.py` | 卡片辨识、实测难度分配、选关与退出 |
+| `dashboard.py` 与 `workshop_report.py` | 操作台、按窗口分层的实机统计、练习图表 |

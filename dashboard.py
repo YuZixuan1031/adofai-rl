@@ -1,6 +1,6 @@
 """Windows 工坊控制台。界面只调度项目脚本，不直接发送键盘输入。"""
 import csv
-from pathlib import Path
+from datetime import datetime
 import os
 import queue
 import subprocess
@@ -57,7 +57,6 @@ class Dashboard:
         self.messages = queue.SimpleQueue()
         self.rows, self.names = {}, {}
         self.closing = False
-        self.last_update = None
         header = tk.Frame(root, bg=INK, padx=20, pady=12)
         header.pack(fill="x")
         label(header, "ADOFAI  /  RL", 15, "#74E1CD", True).pack(side="left")
@@ -112,8 +111,9 @@ class Dashboard:
         label(side, "练习设置", 12, INK, True).pack(fill="x", pady=(0, 6))
         self.values = {}
         for name, options, default in [
-                ("基础策略", ("DDQN", "PPO"), "DDQN"), ("判定窗口", tuple(WINDOWS), "标准"),
-                ("每谱最多", ("1", "2", "3", "5", "10"), "2"), ("循环轮数", ("1", "2", "3", "持续"), "1"),
+                ("运行方式", ("分谱练习", "固定策略", "实机微调"), "分谱练习"),
+                ("基础策略", ("DDQN", "PPO", "DDQN 高速", "PPO 高速"), "DDQN"), ("判定窗口", tuple(WINDOWS), "标准"),
+                ("每谱最多", ("1", "2", "3", "5", "10", "20"), "2"), ("循环轮数", ("1", "2", "3", "持续"), "1"),
                 ("发现新谱", ("0", "1", "2", "3", "5"), "0"), ("新谱难度上限", ("3", "4", "5", "6"), "5")]:
             line = tk.Frame(side, bg="white")
             line.pack(fill="x", pady=4)
@@ -208,12 +208,27 @@ class Dashboard:
             return self.write("待索引谱面需先自动发现。请取消选中灰色行，设置新谱数量与难度上限。")
         if self.video.get() and conf["循环轮数"] != "1":
             return self.write("录像仅限一轮，请先调整循环轮数。")
-        args = ["workshop_queue.py", "--algo", conf["基础策略"].lower(), "--window", WINDOWS[conf["判定窗口"]],
+        algo = conf["基础策略"].split()[0].lower()
+        dense = "高速" in conf["基础策略"]
+        if conf["运行方式"] == "实机微调":
+            if len(selected) != 1 or conf["发现新谱"] != "0" or conf["循环轮数"] != "1" or self.video.get():
+                return self.write("实机微调会更新网络。请只选一张已索引谱，设为一轮，关闭录像和发现新谱。")
+            course = "dense" if dense else ("zigzag" if algo == "ddqn" else "timing")
+            stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+            return self.launch(["train.py", "--algo", algo, "--item", selected[0],
+                "--window", WINDOWS[conf["判定窗口"]], "--episodes", conf["每谱最多"],
+                "--resume", f"checkpoints/{algo}_sim_{course}_best.pt", "--stage_tag", f"gui_{selected[0]}_{stamp}",
+                "--start_delay", "8"], True)
+        args = ["workshop_queue.py", "--algo", algo, "--window", WINDOWS[conf["判定窗口"]],
                 "--attempts", conf["每谱最多"], "--rounds", "0" if conf["循环轮数"] == "持续" else conf["循环轮数"],
                 "--discover", conf["发现新谱"], "--max_difficulty", conf["新谱难度上限"], "--start_delay", "8"]
         if selected:
             args.extend(["--items", *selected])
-        if self.adapt.get():
+        if dense:
+            args.append("--dense")
+        if conf["运行方式"] == "固定策略":
+            args.append("--fixed")
+        elif self.adapt.get():
             args.append("--adaptive")
         if self.video.get():
             args.append("--record_debug")

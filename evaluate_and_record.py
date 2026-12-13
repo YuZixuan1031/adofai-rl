@@ -137,6 +137,7 @@ class DebugRecorder:
                                                      self.fps, (width - width % 2, height - height % 2))
                             if not writer.isOpened():
                                 raise RuntimeError("OpenCV could not open an MP4 VideoWriter.")
+                            print(f"Recording started: {self.path.name} ({self.fps:g} fps)", flush=True)
                         index = int((captured_at - first_time) * self.fps)
                         if index < self.written:
                             continue
@@ -304,6 +305,10 @@ def evaluate(args):
         from workshop_select import visual_offsets
         hints = ChartHints(args.item)
         env.vision.visual_offsets = visual_offsets(args.item)
+        # 观测模组跨过中旋格。若中旋后的显示格被挪动，受影响的是中旋前的入射方向。
+        for floor in hints.before_midspin:
+            if floor+1 in env.vision.visual_offsets:
+                env.vision.visual_offsets[floor] = env.vision.visual_offsets[floor+1]
         env.vision.logical_headings = hints.logical
         print(f"Tempo sections: {hints.sections}, short folds: {len(hints.chords)}", flush=True)
     interrupted = False
@@ -370,7 +375,8 @@ def evaluate(args):
                                 if action:
                                     arm = "beat"
                             if hints:
-                                action, special = hints.choose(floor, before, action, env.last_press, env.period)
+                                action, special = hints.choose(floor, before, action, env.last_press, env.period,
+                                                               correction=memory.correction(floor))
                                 arm = special or arm
                                 env.chord = special == "chord"
                         policy_ms = (perf_counter() - started) * 1000
@@ -378,7 +384,7 @@ def evaluate(args):
                         label = "Q" if args.algo == "ddqn" else "P"
                         detail = f"{label} wait {values[0]:.3f}   press {values[1]:.3f}   action {action}"
                         if args.telemetry:
-                            detail = f"#{env.vision.floor}   {detail}   {arm if memory else args.algo}"
+                            detail = f"{args.algo.upper()}   #{env.vision.floor}   {detail}   {arm if memory else 'fixed'}"
                         recorder.add(env.sample, detail)
                     observation, reward, terminated, truncated, info = env.step(action)
                     if args.trace:
@@ -386,6 +392,11 @@ def evaluate(args):
                         if sent and hints and (arm == "chord" or arm.startswith("steady_")):
                             hints.sent_floor = floor
                         judgments = env.vision.judgments
+                        if (hints and hints.sent_floor == env.vision.floor and "TooEarly" in judgments
+                                and env.sample.status == "running"):
+                            # 太快不一定死亡。只在仍处原格且有明确拒绝判定时允许下一次尝试。
+                            hints.sent_floor = hints.due = hints.chord_at = None
+                            hints.history.clear()
                         counts.update(judgments)
                         matched = None
                         if memory:
@@ -400,6 +411,14 @@ def evaluate(args):
                     if terminated or truncated:
                         if recorder is not None and info["reason"] != "focus_lost":
                             recorder.add(env.sample, info["reason"])
+                            if args.telemetry and info["reason"] == "clear":
+                                from dataclasses import replace
+                                # 保留结算动画和实际精度，复用等待截图的时间，不再做决策。
+                                until = perf_counter() + max(3., args.result_delay if args.save_result else 0.)
+                                while perf_counter() < until and env.input.foreground():
+                                    env.input.check()
+                                    recorder.add(replace(env.sample, captured_at=perf_counter()), "LEVEL COMPLETE")
+                                    env.input.stop.wait(1 / args.video_fps)
                         break
                 if args.chapter:
                     info["level"] = env.active_level
@@ -419,7 +438,8 @@ def evaluate(args):
                 if args.save_result and info["reason"] == "clear":
                     path = RESULTS / f"{tag}_ep{episode:03}_result.jpg"
                     try:
-                        saved = save_result(env, path, args.result_delay)
+                        delay = 0 if recorder is not None and args.telemetry else args.result_delay
+                        saved = save_result(env, path, delay)
                     except (OSError, RuntimeError) as exc:
                         print(f"Could not capture result: {exc}")
                         saved = False

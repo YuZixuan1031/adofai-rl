@@ -16,11 +16,15 @@ logs/*
 !logs/ppo_sim_timing.csv
 !logs/ddqn_sim_angles.csv
 !logs/ddqn_sim_zigzag.csv
+!logs/ddqn_sim_dense.csv
+!logs/ppo_sim_dense.csv
 checkpoints/*
 !checkpoints/ddqn_sim_timing_best.pt
 !checkpoints/ddqn_sim_angles_best.pt
 !checkpoints/ddqn_sim_zigzag_best.pt
 !checkpoints/ppo_sim_timing_best.pt
+!checkpoints/ddqn_sim_dense_best.pt
+!checkpoints/ppo_sim_dense_best.pt
 *.mp4
 *.adofai
 *.zip

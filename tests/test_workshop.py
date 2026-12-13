@@ -9,7 +9,7 @@ import numpy as np
 
 from chart_hints import ChartHints
 from workshop_practice import TimingMemory
-from workshop_select import card_difficulty, similarity
+from workshop_select import card_difficulty, card_key, similarity
 
 
 def frames(now, status="running", gap=0):
@@ -52,6 +52,7 @@ class PatternTest(unittest.TestCase):
         self.assertIn(0, h.chords)
         self.assertIn(2, h.short)
         self.assertIsNone(h.durations[4])
+        self.assertEqual(h.before_midspin, {2})
         self.assertEqual(h.choose(0, frames(1), 1, None, 1/60, now=1), (1, "chord"))
         self.assertEqual(h.choose(2, frames(2.031), 0, 2., 1/60, now=2.031), (1, "steady_short"))
 
@@ -60,19 +61,37 @@ class PatternTest(unittest.TestCase):
         self.assertEqual(ChartHints(text='{}').choose(5, frames(1), 1, 0., 1/60, now=1), (1, None))
         self.assertIsNone(ChartHints(text='{"bpm":240,"pathData":"R!R"}').durations[2])
 
+    def test_shifted_midspin_direction(self):
+        from telemetry import Telemetry
+        from config import GameConfig
+        sensor = Telemetry.__new__(Telemetry)
+        sensor.config = GameConfig()
+        sensor.reset()
+        sensor.visual_offsets = {1: np.array([0., -1.])}
+        sensor.logical_headings = {1: 0.}
+        # 屏幕上被移到正上方的格，实际需要向右。显示向量长度也可能恰好为 1。
+        geo = sensor.geometry([0,1,0,1,0,-1], 1, False, 0., False)
+        np.testing.assert_allclose(geo.targets[0], [1,0])
+
     def test_nonfatal_error_and_unattributed_inputs(self):
         with TemporaryDirectory() as tmp:
             memory = TimingMemory(Path(tmp)/"test.json")
             memory.choose(2, frames(1, gap=30), 1)
             memory.observe(2, "running", True, "sent", 1.01, 1., ["TooEarly"])
             memory.observe(4, "running", True, "sent", 2.01, 2., ["XPerfect", "XPerfect"], "chord")
+            memory.observe(5, "running", True, "sent", 2.51, 2.5, ["PerfectMinus", "EarlyPerfect"], "chord")
             memory.observe(6, "running", True, "sent", 3.01, 3., ["TooLate"], "steady_480")
             memory.finish("clear", 8)
             self.assertEqual(memory.data["2"]["next"], "0.5")
             self.assertNotIn("4", memory.data)
-            self.assertEqual(memory.data["6"], {"scheduled": {"TooLate": 1}})
+            self.assertEqual(memory.correction(5), .004)
+            self.assertEqual(memory.correction(6), -.004)
+            self.assertEqual(memory.data["6"]["scheduled"]["TooLate"], 1)
 
     def test_difficulty_and_descriptor(self):
+        meta = ["同名曲", "制作者 / 괴다", "a/b", 3]
+        self.assertRegex(card_key(meta), r"^meta_[a-f0-9]{64}$")
+        self.assertNotEqual(card_key(meta), card_key([*meta[:3], 5]))
         data = np.zeros((4, 36, 160), np.uint8)
         self.assertIsNone(card_difficulty(data))
         data[0:3, 10:30, 12:32] = 1

@@ -10,27 +10,30 @@ from adofai_env import AdofaiEnv, DesktopInput, EmergencyStop
 from config import GameConfig
 
 
-def practice(item, cards, attempts, window="Normal", algo="ddqn", video=False):
+def practice(item, cards, attempts, window="Normal", algo="ddqn", video=False, dense=False, fixed=False):
     chart = workshop_info(item)
     difficulty, title, author, _ = chart
     label = f"{title} / {author} (D{difficulty}, ID {item})"
-    print("Training", label, flush=True)
+    print("Fixed policy" if fixed else "Training", label, flush=True)
     model = "ddqn_sim_zigzag_best.pt" if algo == "ddqn" else "ppo_sim_timing_best.pt"
+    if dense:
+        model = f"{algo}_sim_dense_best.pt"
     return evaluate(Namespace(item=item, cards=cards, chart=chart, algo=algo, window=window,
         checkpoint=CHECKPOINTS/model, device="cpu", profile="default",
-        telemetry=True, reenter="custom", practice=True, test_kind="practice",
+        telemetry=True, reenter="custom", practice=not fixed, test_kind="fixed" if fixed else "practice",
         level_tag=label, tag=f"queue_D{difficulty}_{item}", chapter=None,
         trace=True, save_result=True, result_delay=3, start_delay=0,
         vision_checkpoint=None, record_debug=video, video_fps=30, episodes=attempts))
 
 
-def recent_attempts(item, algo, window):
+def recent_attempts(item, algo, window, dense=False):
     path = RESULTS / "workshop_results.csv"
     if not path.is_file():
         return []
     with path.open(encoding="utf-8-sig", newline="") as stream:
         rows = [row for row in csv.DictReader(stream) if row["id"] == str(item)
                 and row["test_kind"] == "practice" and row["algo"] == algo
+                and ("sim_dense" in row["checkpoint"]) == dense
                 and row["start_floor"] == "0" and row["outcome"] in ("clear", "failed")]
     recent = []
     for row in reversed(rows):
@@ -44,9 +47,9 @@ def recent_attempts(item, algo, window):
 
 def budget(item, args, rotation):
     """按从起点的表现分配练习次数。失败后续关的进度不能替代从头挑战成绩。"""
-    if not args.adaptive:
+    if not args.adaptive or args.fixed:
         return args.attempts
-    recent = recent_attempts(item, args.algo, args.window)
+    recent = recent_attempts(item, args.algo, args.window, args.dense)
     if len(recent) == 3 and max(recent) < 50 and max(recent)-min(recent) < 2:
         return 1 if rotation % 3 == 0 else 0
     if len(recent) >= 2 and min(recent[:2]) == 100:
@@ -55,7 +58,7 @@ def budget(item, args, rotation):
 
 
 def play_and_exit(item, cards, attempts, args):
-    result = practice(item, cards, attempts, args.window, args.algo, args.record_debug)
+    result = practice(item, cards, attempts, args.window, args.algo, args.record_debug, args.dense, args.fixed)
     print("Queue status", result, flush=True)
     if result not in ("clear", "failed"):
         return False
@@ -75,6 +78,8 @@ def main():
     parser.add_argument("--attempts", type=int, default=2)
     parser.add_argument("--window", choices=("Lenient", "Normal", "Strict"), default="Normal")
     parser.add_argument("--algo", choices=("ddqn", "ppo"), default="ddqn")
+    parser.add_argument("--dense", action="store_true", help="使用同一算法的高速混合课程权重")
+    parser.add_argument("--fixed", action="store_true", help="关闭分谱学习和谱面辅助，固定策略对照")
     parser.add_argument("--rounds", type=int, default=0, help="0 表示持续循环，F12 急停")
     parser.add_argument("--discover", type=int, default=0, help="从列表发现并试跑的未索引谱面数量")
     parser.add_argument("--max_difficulty", type=int, default=5, help="只限制新谱的作者标称难度")

@@ -44,6 +44,7 @@ class ChartHints:
         self.rates = [None] * len(path)
         self.short = set()
         self.logical = {}
+        self.before_midspin = {f-1 for f, angle in enumerate(path) if f and angle == 999}
         self.controls = {}
         self.reset()
         ccw = False
@@ -108,6 +109,7 @@ class ChartHints:
 
     def reset(self):
         self.last_floor = self.due = self.sent_floor = None
+        self.chord_at = None
         self.history = deque(maxlen=8)
         self.scale = 1.0
 
@@ -133,13 +135,14 @@ class ChartHints:
         center = median(times)
         return center if median(abs(v-center) for v in times) <= .025 else None
 
-    def choose(self, floor, sample, action, last_press, tick, *, now=None):
+    def choose(self, floor, sample, action, last_press, tick, *, now=None, correction=0.):
         if sample.status != "running" or floor is None:
             return 0, None
         if floor == self.sent_floor:
             return 0, "pending"
         now = perf_counter() if now is None else now
         if floor != self.last_floor:
+            self.chord_at = None
             consecutive = self.last_floor == floor-1
             if not consecutive:
                 self.history.clear()
@@ -167,14 +170,21 @@ class ChartHints:
                     self.due = estimate
             # 超时或格序错位时交还实时策略，禁止补发积压按键。
             if now - self.due <= max(.045, 2*tick):
-                return int(now >= self.due - tick*.5), self.controls[floor]
+                return int(now >= self.due + correction - tick*.5), self.controls[floor]
             self.due = None
             self.history.clear()
-        if floor in self.chords and action:
-            return 1, "chord"
+        if floor in self.chords and (action or self.chord_at is not None):
+            # 以两次理论到点的中间位置为双押中心。等待一帧也不丢弃原策略的动作。
+            if self.chord_at is None:
+                gap = float(sample.state[6]) * (-180 if sample.state[9] else 180)
+                spin = self.rates[floor]
+                first = gap*self.scale/spin if spin and abs(gap) < 45 else 0.
+                target = first + self.durations[floor+1]*self.scale/2 + correction
+                self.chord_at = sample.captured_at + min(.04, target)
+            return int(now >= self.chord_at - tick*.5), "chord"
         if floor in self.short and last_press is not None:
             # 短弧可能在第一帧就已对齐，不能沿用 360° 重叠格的离开后再按规则。
             dt = self.durations[floor]*self.scale
             if now-last_press <= dt+.045:
-                return int(now-last_press >= dt-tick*.5), "steady_short"
+                return int(now-last_press >= dt+correction-tick*.5), "steady_short"
         return action, None

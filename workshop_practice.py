@@ -73,7 +73,13 @@ class TimingMemory:
         self.wait_for_arc = False
         self.arm = "base"
         self.scheduled = set()
+        self.paired = {}
         self.previous_gap = None
+
+    def correction(self, floor):
+        """谱面辅助使用独立的有界毫秒修正，不能把双押错误记到神经网络动作上。"""
+        value = self.data.get(str(floor), {}).get("scheduled", {}).get("offset_ms", 0)
+        return max(-12, min(12, value)) / 1000
 
     def choose(self, floor, sample, base):
         if sample.status != "running" or floor is None:
@@ -130,7 +136,12 @@ class TimingMemory:
         # 太快可能不换格。按发送时间匹配，多个候选或丢包只记日志，不猜测归属。
         events = [j for j in judgments if j in EARLY | LATE | GOOD]
         if events or "Overflow" in judgments:
-            if len(events) == len(self.pending) == 1:
+            if (len(events) == 2 and len(self.pending) == 1 and self.pending[0][2] == "chord"
+                    and "Overflow" not in judgments):
+                # 只将两条判定归到一组已发出的双押。不猜测哪个物理按键对应哪条评价。
+                matched = self.pending[0][0]
+                self.paired[matched] = tuple(events)
+            elif len(events) == len(self.pending) == 1 and "Overflow" not in judgments:
                 origin, _, arm = self.pending[0]
                 matched = origin
                 if events[0] not in GOOD or origin not in self.feedback:
@@ -155,12 +166,22 @@ class TimingMemory:
             del history[:-8]
             notes.append(f"floor={key} arm={arm} reward={reward:+d}")
 
+        def learn_offset(key, control, events):
+            misses = [j for j in events if j in EARLY | LATE]
+            if not misses:
+                return
+            sc = self.data.setdefault(key, {}).setdefault("scheduled", {})
+            for j in misses:
+                sc[j] = sc.get(j, 0) + 1
+            direction = int(any(j in EARLY for j in misses))-int(any(j in LATE for j in misses))
+            sc["offset_ms"] = max(-12, min(12, sc.get("offset_ms", 0) + 4*direction))
+            notes.append(f"floor={key} {control} {'/'.join(misses)} -> {sc['offset_ms']:+d} ms")
+
+        for key, events in self.paired.items():
+            learn_offset(key, "chord", events)
         for key, (arm, judgment) in self.feedback.items():
             if key in self.scheduled:
-                if judgment not in GOOD:
-                    entry = self.data.setdefault(key, {}).setdefault("scheduled", {})
-                    entry[judgment] = entry.get(judgment, 0) + 1
-                    notes.append(f"floor={key} {arm} {judgment}")
+                learn_offset(key, arm, (judgment,))
                 continue
             if judgment in GOOD and key not in self.data:
                 continue

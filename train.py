@@ -20,6 +20,7 @@ FIELDS = (
     "episode", "total_reward", "steps", "max_progress_pct", "loss",
     "epsilon_or_entropy", "outcome", "confirmed_hits", "vision_fraction",
     "progress_source", "progress_reads", "mean_step_ms", "optimizer_updates",
+    "item", "window", "start_floor", "device", "seed",
 )
 
 
@@ -60,6 +61,7 @@ def save_checkpoint(path, args, agent, episode, best):
         "resume_from": str(args.resume) if args.resume else None,
         "telemetry": args.telemetry,
         "vision_checkpoint": str(args.vision_checkpoint) if args.vision_checkpoint else None,
+        "item": getattr(args, "item", None), "window": getattr(args, "window", None),
         "weights": network.state_dict(),
     }
     # 同一目录原子替换，避免急停或写盘中断破坏已有 checkpoint。
@@ -150,13 +152,26 @@ def train(args):
     env = AdofaiEnv(args.profile, telemetry=args.telemetry, vision_checkpoint=args.vision_checkpoint, reenter=args.reenter)
     owns_run = False
     try:
+        if args.start_delay:
+            print(f"Switch to the game in {args.start_delay:g} s.", flush=True)
+            for _ in range(round(args.start_delay*20)):
+                env.input.stop.wait(.05)
+                env.input.check()
+        if args.item:
+            from workshop_select import resolve, select
+            cards = resolve()
+            if args.item not in cards:
+                raise ValueError("Index the chart with workshop_queue.py --discover before training.")
+            select(env, args.item, cards)
+            env.level_length = cards[args.item][1]
         with log.open("x", encoding="utf-8", newline="") as stream:
             owns_run = True
             writer = csv.DictWriter(stream, FIELDS)
             writer.writeheader()
             stream.flush()
             for episode in range(1, args.episodes + 1):
-                observation, _ = env.reset(seed=args.seed if episode == 1 else None)
+                options = {"queued": True, "window": args.window} if args.item else None
+                observation, _ = env.reset(seed=args.seed if episode == 1 else None, options=options)
                 transitions, total, info, step_ms = collect_episode(env, agent, args.algo, observation)
                 outcome = info["reason"]
                 usable = outcome in ("clear", "failed", "time_limit")
@@ -183,6 +198,8 @@ def train(args):
                     "vision_fraction": info["vision_fraction"], "progress_source": info["progress_source"],
                     "progress_reads": info["progress_reads"], "mean_step_ms": step_ms,
                     "optimizer_updates": updates,
+                    "item": args.item, "window": env.vision.window if args.telemetry else None,
+                    "start_floor": info["start_floor"], "device": str(device), "seed": args.seed,
                 })
                 stream.flush()
                 print(f"{episode:4} {outcome:>12} progress={progress} reward={total:.2f} "
@@ -190,6 +207,12 @@ def train(args):
                 if episode in args.save_at:
                     save_checkpoint(CHECKPOINTS / f"{run}_ep{episode:04d}.pt", args, agent, completed, best)
                 env.input.check()
+                if args.item and not usable:
+                    break
+            if args.item and outcome in ("failed", "clear") and env.input.foreground():
+                from workshop_select import return_to_list
+                if not return_to_list(env, outcome):
+                    print("List not confirmed. Stopped.", flush=True)
     except (EmergencyStop, KeyboardInterrupt):
         print("Stopped by operator.", flush=True)
     finally:
@@ -208,6 +231,9 @@ def main():
     parser.add_argument("--episodes", type=int, default=100)
     parser.add_argument("--stage_tag", default="stage1_pretrain")
     parser.add_argument("--profile", default="default")
+    parser.add_argument("--start_delay", type=float, default=0)
+    parser.add_argument("--item", type=int, help="Start on an indexed workshop chart using the fixed observation protocol.")
+    parser.add_argument("--window", choices=("Lenient", "Normal", "Strict"))
     parser.add_argument("--reenter", choices=("official", "custom"), help="Wait for the same portal after a clear (above or left).")
     inputs = parser.add_mutually_exclusive_group()
     inputs.add_argument("--telemetry", action="store_true", help="Read the local UMM observer instead of pixels.")
@@ -217,9 +243,16 @@ def main():
     parser.add_argument("--device", choices=("auto", "cpu", "cuda"), default="auto")
     parser.add_argument("--seed", type=int, default=2026)
     args = parser.parse_args()
+    if args.item is not None:
+        if args.item <= 0 or args.vision_checkpoint or args.reenter == "official":
+            parser.error("--item requires a positive workshop ID and telemetry")
+        args.telemetry, args.reenter = True, "custom"
+        args.window = args.window or "Normal"
+    elif args.window:
+        parser.error("--window requires --item")
     if args.reenter and not args.telemetry:
         parser.error("--reenter requires --telemetry.")
-    if args.episodes < 1 or not re.fullmatch(r"[a-zA-Z0-9_-]+", args.stage_tag):
+    if args.episodes < 1 or not 0 <= args.start_delay <= 60 or not re.fullmatch(r"[a-zA-Z0-9_-]+", args.stage_tag):
         parser.error("Use positive episodes and a stage tag containing only letters, digits, '_' and '-'.")
     train(args)
 

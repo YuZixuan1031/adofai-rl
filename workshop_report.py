@@ -68,7 +68,7 @@ def generate(item, root=RESULTS):
     if hits:
         pd.DataFrame(hits).to_csv(out / "judgments.csv", index=False, encoding="utf-8-sig")
     title = f"{df.song.iloc[0][:36]}   /   {df.author.iloc[0][:24]}   ·   D{df.difficulty.iloc[0]}"
-    with plt.rc_context({"font.family": ["Microsoft YaHei", "DejaVu Sans"], "font.size": 10,
+    with plt.rc_context({"font.family": ["Microsoft YaHei", "Malgun Gothic", "DejaVu Sans"], "font.size": 10,
                          "axes.spines.top": False, "axes.spines.right": False,
                          "axes.spines.left": False, "axes.edgecolor": "#cbd5e1",
                          "axes.titleweight": "bold", "text.color": "#15324e"}):
@@ -139,6 +139,54 @@ def generate(item, root=RESULTS):
     print(out)
 
 
+def overview(root=RESULTS):
+    """按判定窗口和权重分层。存档续关单独统计，不把最高进度当作通过率。"""
+    folder = root / "workshop"
+    tables = [pd.read_csv(f) for f in folder.glob("*/attempts.csv")]
+    if not tables:
+        return
+    all_rows = pd.concat(tables, ignore_index=True)
+    if "window" not in all_rows:
+        all_rows["window"] = "untracked"
+    all_rows["window"] = all_rows.window.fillna("untracked")
+    all_rows = all_rows[all_rows.outcome.isin(["failed", "clear"])].copy()
+    all_rows["start"] = all_rows.start_floor.map(lambda f: "full" if f == 0 else "checkpoint")
+    all_rows["success"] = all_rows.outcome.eq("clear").astype(int)
+    keys = ["id", "song", "author", "difficulty", "algo", "checkpoint", "test_kind", "window", "start"]
+    table = all_rows.groupby(keys, dropna=False).agg(
+        attempts=("success", "size"), clears=("success", "sum"), clear_rate=("success", "mean"),
+        mean_progress_pct=("max_progress_pct", "mean"), best_progress_pct=("max_progress_pct", "max"))
+    table.round(5).to_csv(folder/"summary.csv", encoding="utf-8-sig")
+    full = all_rows[(all_rows.start == "full") & (all_rows.test_kind == "practice")
+                    & (all_rows.window == "Normal")]
+    if full.empty:
+        return
+    full = full.sort_values(["difficulty", "song", "id"])
+    chart = full.groupby(["id", "song", "author", "difficulty"], sort=False).agg(
+        attempts=("success", "size"), clears=("success", "sum"),
+        best=("max_progress_pct", "max"), mean=("max_progress_pct", "mean")).reset_index()
+    chart.to_csv(folder/"standard_practice.csv", index=False, encoding="utf-8-sig")
+    with plt.rc_context({"font.family": ["Microsoft YaHei", "Malgun Gothic", "DejaVu Sans"],
+                         "axes.spines.top": False, "axes.spines.right": False,
+                         "axes.spines.left": False, "axes.edgecolor": "#CEDBE3"}):
+        fig, ax = plt.subplots(figsize=(11, max(4, len(chart)*.49 + 1.7)), layout="constrained")
+        ax.barh(chart.index, chart.best, height=.55, color="#B6DFDA", label="最高进度")
+        ax.scatter(chart["mean"], chart.index, s=42, color="#174467", label="平均进度", zorder=3)
+        for row in chart.itertuples():
+            ax.text(102, row.Index, f"{row.clears}/{row.attempts}", va="center", color="#174467")
+        ax.set_yticks(chart.index, [f"D{r.difficulty}   {str(r.song)[:28]}   /   {str(r.author)[:19]}"
+                                     for r in chart.itertuples()])
+        ax.invert_yaxis()
+        ax.set(xlim=(0, 114), xlabel="从起点出发的最高进度与平均进度（%）", xticks=range(0, 101, 20))
+        ax.set_title("工坊练习    标准判定    从起点通关次数 / 尝试次数", loc="left", fontsize=15, pad=15)
+        ax.set_axisbelow(True)
+        ax.grid(axis="x", alpha=.22)
+        ax.legend(loc="lower center", bbox_to_anchor=(.52, -.24), ncol=2, frameon=False)
+        fig.savefig(folder/"standard_practice.png", dpi=300, bbox_inches="tight")
+        plt.close(fig)
+
+
 if __name__ == "__main__":
     for item in pd.read_csv(RESULTS / "workshop_results.csv").id.unique():
         generate(item)
+    overview()

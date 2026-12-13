@@ -39,7 +39,7 @@ def attempt(agent, rng, training, delay=1, expanded=False):
         if rng.random() < .5:
             turns[1:] = rng.choice([.5, -.5])
         state[[7, 11, 12, 13]] = turns
-    if expanded == "zigzag" and rng.random() < .5:
+    if expanded in ("zigzag", "dense") and rng.random() < .5:
         # 交替转弯课程，随机旋转、镜像和变速，保留一半原课程样本。
         heading = rng.integers(-12, 12) / 12
         omega = sign * rng.uniform(100, 270) / 3600
@@ -48,8 +48,21 @@ def attempt(agent, rng, training, delay=1, expanded=False):
         state[4] = omega
         state[10] = state[-1] = 1
         state[[7, 11, 12, 13]] = [turn, -turn, turn, -turn]
+    jitter = None
+    if expanded == "dense" and rng.random() < .7:
+        # 高速课程保留 30% 的原课程。新的样本包含短弧、角速度噪声和帧间隔变化。
+        # 在动作前一次性抽取整段扰动，让两个策略在同一测试种子下使用相同的题目。
+        omega = sign * rng.uniform(180, 540) / 3600
+        heading = rng.integers(-12, 12)/12
+        gap = rng.choice([1/6, 1/3, .5, .5, 1., 1., 1.5, 5/3]) - rng.random()*abs(omega)
+        jitter = rng.uniform(.75, 1.25, size=(64, 2))
     transitions = []
-    for t in range(100):
+    previous = omega
+    for t in range(128):
+        if jitter is not None:
+            measured = omega * jitter[t,0]
+            state[4], state[5] = measured, measured-previous
+            previous = measured
         theta = math.pi * (heading - sign * gap)
         state[0] = state[3] = math.cos(theta)
         state[1] = state[2] = math.sin(theta)
@@ -69,7 +82,7 @@ def attempt(agent, rng, training, delay=1, expanded=False):
         transitions.append((state.copy(), action, reward, None, not done, policy))
         if done:
             break
-        gap -= abs(omega)
+        gap -= abs(omega) * (jitter[t,1] if jitter is not None else 1.)
     for i, row in enumerate(transitions):
         successor = transitions[i+1][0] if row[4] else np.zeros_like(state)
         transitions[i] = (*row[:3], successor, *row[4:])
@@ -81,7 +94,7 @@ def evaluate(agent, seed, delay=1, expanded=False):
     return sum(attempt(agent, rng, False, delay, expanded)[1] for _ in range(200)) / 200
 
 
-def plot_comparison(scores):
+def plot_comparison(scores, tag="sim_timing"):
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
@@ -91,7 +104,7 @@ def plot_comparison(scores):
     fig.text(.075, .91, "Single-beat control in simulation", fontsize=17, weight="bold")
     fig.text(.075, .84, "200 trials per point   /   60 decisions per second   /   No game footage or player labels", fontsize=10)
     for algo, name, color, marker in (("ddqn", "Dueling DDQN", "#00679b", "o"), ("ppo", "PPO", "#bc5315", "^")):
-        with (LOGS / f"{algo}_sim_timing.csv").open(encoding="utf-8") as stream:
+        with (LOGS / f"{algo}_{tag}.csv").open(encoding="utf-8") as stream:
             rows = list(csv.DictReader(stream))
         axes[0].plot([int(r["episode"]) for r in rows], [100*float(r["selection_hit_rate"]) for r in rows],
                      label=name, color=color, marker=marker, ms=5, lw=2)
@@ -105,21 +118,46 @@ def plot_comparison(scores):
     axes[0].legend(frameon=False, loc="lower right")
     fig.text(.075, .035, "Success means timing a single press within the simulated angular window. No full levels were tested.", fontsize=9)
     RESULTS.mkdir(exist_ok=True)
-    fig.savefig(RESULTS / "sim_timing_comparison.png", dpi=300)
+    fig.savefig(RESULTS / f"{tag}_comparison.png", dpi=300)
     plt.close(fig)
+
+
+def compare_transfer(device, seed):
+    """同一组未参与选模的题目交叉测试。按种子存行，方便检查高速微调是否损伤基础技能。"""
+    RESULTS.mkdir(exist_ok=True)
+    path = RESULTS / "sim_transfer.csv"
+    with path.open("w", newline="", encoding="utf-8") as stream:
+        writer = csv.writer(stream)
+        writer.writerow(["algo", "training", "test", "seed", "trials", "hits", "hit_rate"])
+        for algo in ("ddqn", "ppo"):
+            policy = create_agent(algo, device, training=False)
+            for stage in ("sim_timing", "sim_dense"):
+                load_checkpoint(CHECKPOINTS / f"{algo}_{stage}_best.pt", algo, policy, device)
+                for domain in ("basic", "dense"):
+                    hits = []
+                    for test_seed in range(seed+100, seed+105):
+                        rate = evaluate(policy, test_seed, expanded=False if domain == "basic" else "dense")
+                        hits.append(round(rate*200))
+                        writer.writerow([algo, stage, domain, test_seed, 200, hits[-1], rate])
+                    print(f"{algo} {stage} / {domain} = {sum(hits)}/1000", flush=True)
+    print(path)
 
 
 def run(args):
     torch.manual_seed(args.seed)
     torch.set_num_threads(1)
     device = select_device(args.device)
+    if args.transfer:
+        compare_transfer(device, args.seed)
+        return
     rng = np.random.default_rng(args.seed)
     agent = create_agent(args.algo, device, args.seed, finetune=bool(args.resume))
     if args.resume:
         load_checkpoint(args.resume, args.algo, agent, device)
     if args.stage_tag is None:
-        args.stage_tag = "sim_zigzag" if args.zigzag else ("sim_angles" if args.resume else "sim_timing")
-    curriculum = "zigzag" if args.zigzag else bool(args.resume)
+        args.stage_tag = ("sim_dense" if args.dense else "sim_zigzag" if args.zigzag
+                          else "sim_angles" if args.resume else "sim_timing")
+    curriculum = "dense" if args.dense else "zigzag" if args.zigzag else bool(args.resume)
     if args.algo == "ddqn":
         agent.config = replace(agent.config, epsilon_start=.14, epsilon_decay_steps=18000,
                                epsilon_end=.006, target_interval=100)
@@ -133,10 +171,10 @@ def run(args):
         scores = {}
         for algo in ("ddqn", "ppo"):
             policy = create_agent(algo, device, training=False)
-            load_checkpoint(CHECKPOINTS / f"{algo}_sim_timing_best.pt", algo, policy, device)
-            scores[algo] = [evaluate(policy, args.seed + 2, delay) for delay in range(5)]
-        plot_comparison(scores)
-        with (RESULTS/"sim_timing_delay.csv").open("w", newline="", encoding="utf-8") as out:
+            load_checkpoint(CHECKPOINTS / f"{algo}_{args.stage_tag}_best.pt", algo, policy, device)
+            scores[algo] = [evaluate(policy, args.seed + 2, delay, curriculum) for delay in range(5)]
+        plot_comparison(scores, args.stage_tag)
+        with (RESULTS/f"{args.stage_tag}_delay.csv").open("w", newline="", encoding="utf-8") as out:
             writer = csv.writer(out)
             writer.writerow(["algo", "seed", "delay_frames", "trials", "hits", "hit_rate"])
             for algo, rates in scores.items():
@@ -155,14 +193,18 @@ def run(args):
     best = -1
     losses = []
     wins = []
+    returns = []
+    entropies = []
     steps = 0
     with (LOGS / f"{stem}.csv").open("x", encoding="utf-8", newline="") as f:
         writer = csv.writer(f)
-        writer.writerow(["episode", "steps_total", "training_hit_rate", "loss", "selection_hit_rate"])
+        writer.writerow(["episode", "steps_total", "training_hit_rate", "loss", "selection_hit_rate",
+                         "mean_episode_reward", "epsilon_or_entropy"])
         for episode in range(args.episodes + 1):
             if episode:
                 rows, hit = attempt(agent, rng, True, expanded=curriculum)
                 wins.append(hit)
+                returns.append(sum(r[2] for r in rows))
                 if args.algo == "ddqn":
                     for row in rows:
                         agent.replay.add(*row[:5])
@@ -175,15 +217,20 @@ def run(args):
                     steps += len(rows)
                     append_rollout(agent, rollout, rows)
                     if len(rollout) >= agent.config.rollout_steps or episode == args.episodes:
-                        losses.extend(x[0] for x in agent.update(rollout, lambda: False))
+                        for loss, entropy, _ in agent.update(rollout, lambda: False):
+                            losses.append(loss)
+                            entropies.append(entropy)
                         rollout.clear()
             if episode % 500 == 0 or episode == args.episodes:
                 score = evaluate(agent, args.seed + 1, expanded=curriculum)
+                metric = agent.epsilon if args.algo == "ddqn" else np.mean(entropies) if entropies else ""
                 writer.writerow([episode, steps, np.mean(wins) if wins else "",
-                                 np.mean(losses) if losses else "", score])
+                                 np.mean(losses) if losses else "", score, np.mean(returns) if returns else "", metric])
                 f.flush()
                 wins.clear()
                 losses.clear()
+                returns.clear()
+                entropies.clear()
                 print(f"{stem} episode={episode} sim_selection={score:.1%}", flush=True)
                 if score > best:
                     best = score
@@ -196,9 +243,11 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--algo", choices=("ddqn", "ppo"), default="ddqn")
     parser.add_argument("--compare", action="store_true", help="Compare both existing simulation runs.")
+    parser.add_argument("--transfer", action="store_true", help="Cross-test base and dense DDQN/PPO on five held-out seeds.")
     parser.add_argument("--episodes", type=int, default=6000)
     parser.add_argument("--resume", help="Start expanded angle training from a previous policy.")
     parser.add_argument("--zigzag", action="store_true", help="Mix alternating turns into angle training.")
+    parser.add_argument("--dense", action="store_true", help="Train or test the mixed high-speed timing curriculum.")
     parser.add_argument("--test", action="store_true", help="Evaluate the existing weights at 0-4 frames of delay.")
     parser.add_argument("--seed", type=int, default=2026)
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
@@ -207,7 +256,9 @@ if __name__ == "__main__":
     options = parser.parse_args()
     if options.stage_tag is not None and (not options.stage_tag or not options.stage_tag.replace("_","").replace("-","").isalnum()):
         parser.error("Use a short alphanumeric tag, hyphens or underscores.")
-    if options.zigzag and not options.resume:
+    if options.dense and options.zigzag:
+        parser.error("Choose either --dense or --zigzag")
+    if options.zigzag and not (options.resume or options.test or options.compare):
         parser.error("--zigzag requires --resume")
     if options.episodes < 1:
         parser.error("Use positive episodes.")

@@ -163,7 +163,7 @@ class Telemetry:
         return VisualSample(state, status, progress, geometry, now, frame)
 
     def geometry(self, values, floor, ccw, now, pending):
-        mover = np.asarray(values[:2])
+        mover = np.array(values[:2], dtype=float)
         radius = np.linalg.norm(mover)
         if radius < 1e-6:
             return None
@@ -173,16 +173,16 @@ class Telemetry:
         point = origin
         for delta in np.reshape(values[4:], (-1, 2)):
             length = np.linalg.norm(delta)
-            if length < 1e-6:
-                break
-            if not targets and floor in self.visual_offsets and abs(length-1) > .05:
+            if not targets and floor in self.visual_offsets:
                 logical = delta - self.visual_offsets[floor]
                 if floor in self.logical_headings:
                     # 练习模式只对 PositionTrack 改过显示位置的格恢复原始方向。
                     heading = self.logical_headings[floor]
                     delta, length = np.array([math.cos(heading), math.sin(heading)]), 1.
-                elif abs(np.linalg.norm(logical)-1) < .02:
+                elif abs(length-1) > .05 and abs(np.linalg.norm(logical)-1) < .02:
                     delta, length = logical, np.linalg.norm(logical)
+            if length < 1e-6:
+                break
             point = point + delta / length
             targets.append(point)
         if not targets:
